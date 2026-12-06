@@ -15,6 +15,8 @@ object Config {
      */
     val OFFICIAL_PACKAGE_NAMES =
         setOf(
+            "com.lenvora.simplymusic",
+            "com.lenvora.simplymusic.dev",
             "com.maxrave.simpmusic",
             "com.maxrave.simpmusic.dev",
             "com.spotify.music",
