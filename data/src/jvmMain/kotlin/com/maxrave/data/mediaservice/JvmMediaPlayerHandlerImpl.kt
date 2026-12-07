@@ -24,6 +24,7 @@ import com.maxrave.data.mediaservice.mac.MacOSRemoteCommandListener
 import com.maxrave.data.mediaservice.mac.NowPlayingInfo
 import com.maxrave.domain.data.entities.NewFormatEntity
 import com.maxrave.domain.data.entities.SongEntity
+import com.maxrave.domain.data.entities.isAlbumItem
 import com.maxrave.domain.data.model.browse.album.Track
 import com.maxrave.domain.data.model.mediaService.SponsorSkipSegments
 import com.maxrave.domain.data.model.searchResult.songs.Artist
@@ -63,6 +64,7 @@ import com.maxrave.domain.mediaservice.handler.SleepTimerState
 import com.maxrave.domain.mediaservice.handler.ToastType
 import com.maxrave.domain.mediaservice.player.MediaPlayerInterface
 import com.maxrave.domain.mediaservice.player.MediaPlayerListener
+import com.maxrave.domain.repository.AlbumRepository
 import com.maxrave.domain.repository.AnalyticsRepository
 import com.maxrave.domain.repository.DiscordRepository
 import com.maxrave.domain.repository.LocalPlaylistRepository
@@ -97,6 +99,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.lastOrNull
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.single
@@ -240,6 +243,7 @@ class JvmMediaPlayerHandlerImpl(
     }
 
     override val player: MediaPlayerInterface = getKoin().get()
+    private val albumRepository: AlbumRepository = getKoin().get()
 
     @Volatile
     private var discordRPC: RichPresenceClient? = null
@@ -1559,6 +1563,18 @@ class JvmMediaPlayerHandlerImpl(
         }
     }
 
+    /** One random track of an album entry, so shuffle treats an album as a single pick. */
+    private suspend fun albumEntryRandomTrack(browseId: String): Track? {
+        val videoIds = albumRepository.getAlbum(browseId).firstOrNull()?.tracks.orEmpty()
+        if (videoIds.isEmpty()) return null
+        return songRepository
+            .getSongsByListVideoId(videoIds)
+            .lastOrNull()
+            .orEmpty()
+            .randomOrNull()
+            ?.toTrack()
+    }
+
     override fun loadMore() {
         if (queueData.value.queueState == QueueData.StateSource.STATE_INITIALIZING) return
         // Separate local and remote data
@@ -1597,9 +1613,24 @@ class JvmMediaPlayerHandlerImpl(
                             ?.let { pair ->
                                 Logger.w("Check loadMore response", pair.size.toString())
                                 songRepository.getSongsByListVideoId(pair.mapNotNull { it.songId }).lastOrNull()?.let { songs ->
-                                    if (songs.isNotEmpty()) {
+                                    // In shuffle an album entry plays ONE random track, then the
+                                    // shuffled order carries on; song rows keep the order they came in.
+                                    val songsById = songs.associateBy { it.videoId }
+                                    val shuffledTracks = ArrayList<Track>(pair.size)
+                                    for (entry in pair) {
+                                        if (entry.isAlbumItem) {
+                                            entry.albumBrowseId?.let { browseId ->
+                                                albumEntryRandomTrack(browseId)?.let { shuffledTracks.add(it) }
+                                            }
+                                        } else {
+                                            entry.songId?.let { id ->
+                                                songsById[id]?.let { shuffledTracks.add(it.toTrack()) }
+                                            }
+                                        }
+                                    }
+                                    if (shuffledTracks.isNotEmpty()) {
                                         delay(300)
-                                        loadMoreCatalog(songs.toArrayListTrack())
+                                        loadMoreCatalog(shuffledTracks)
                                         offset++
                                         _queueData.update {
                                             it.copy(
